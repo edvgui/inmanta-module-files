@@ -1,1 +1,1 @@
-inmanta-dev-dependencies[module,extension]==2.222.0
+inmanta-dev-dependencies[module,extension]==2.224.0
