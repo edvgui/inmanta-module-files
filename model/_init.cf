@@ -319,9 +319,21 @@ restart_on_change is true).  The ones that are purged are removed after the
 unit is deployed (e.g. stopped), so that it can still stop correctly.
 """
 
+SystemdUnit.restart_on [0:] -- std::Resource
+"""
+Resources whose changes restart the unit, if it is running: when any of them
+changed since the unit was last deployed successfully, the deployment of the
+unit restarts it, once, also when it restarts it for restart_on_change.  Unlike
+restart_on_change, it reacts to what was deployed, not to the modification time
+of files, e.g. a file the unit itself writes to, or a resource managing a
+folder's content.  They are required by the unit.  Ignored when the unit is
+purged.
+"""
+
 index SystemdUnit(host, user, name)
 
 implement SystemdUnit using systemd_daemon_reload
+implement SystemdUnit using restart_on when not self.purged
 
 
 implementation systemd_daemon_reload for SystemdUnit:
@@ -334,6 +346,14 @@ implementation systemd_daemon_reload for SystemdUnit:
         user=self.user,
         via=self.via is defined ? self.via : null,
     )
+end
+
+
+implementation restart_on for SystemdUnit:
+    """
+    Deploy the resources restarting the unit before it.
+    """
+    self.requires += self.restart_on
 end
 
 

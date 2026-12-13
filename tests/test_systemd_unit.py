@@ -31,6 +31,7 @@ from inmanta import const
 from inmanta.resources import Id
 from inmanta_plugins.files.systemd import (
     SystemdDaemonReloadResource,
+    SystemdUnitHandler,
     SystemdUnitResource,
 )
 
@@ -80,9 +81,10 @@ def unit_model(
     install: bool = True,
     config_file: pathlib.Path | None = None,
     config: str = "",
+    restart_on_config: bool = False,
 ) -> str:
     path = pathlib.Path.home() / ".config/systemd/user" / name
-    config_files = (
+    config_resources = (
         f"""[
             files::TextFile(
                 host=host,
@@ -93,6 +95,11 @@ def unit_model(
         ]"""
         if config_file is not None
         else "[]"
+    )
+    # The config file is either read from its modification time, or from its
+    # changes
+    config_files, restart_on = (
+        ("[]", config_resources) if restart_on_config else (config_resources, "[]")
     )
     return f"""
         import files
@@ -130,6 +137,7 @@ def unit_model(
             purged={json.dumps(unit_purged)},
             restart_on_change={json.dumps(restart_on_change)},
             config_files={config_files},
+            restart_on={restart_on},
         )
     """
 
@@ -180,14 +188,20 @@ def test_model(
         # Started after its files and the reload
         a_config = files::TextFile(host=host, path="/etc/a.env", content="")
         files::SystemdUnitFile(host=host, path="/etc/systemd/system/a.service")
-        files::SystemdUnit(host=host, name="a.service", active=true, config_files=[a_config])
+        a_data = files::Directory(host=host, path="/var/lib/a", permissions=null)
+        files::SystemdUnit(
+            host=host, name="a.service", active=true, config_files=[a_config], restart_on=[a_data],
+        )
         files::SystemdUnitFile(host=host, path="/home/me/.config/systemd/user/u.service")
         files::SystemdUnit(host=host, name="u.service", user="me", active=true)
 
         # Stopped before its files are removed
         b_config = files::TextFile(host=host, path="/etc/b.env", content="", purged=true)
         files::SystemdUnitFile(host=host, path="/etc/systemd/system/b.service", purged=true)
-        files::SystemdUnit(host=host, name="b.service", purged=true, config_files=[b_config])
+        b_data = files::Directory(host=host, path="/var/lib/b", permissions=null)
+        files::SystemdUnit(
+            host=host, name="b.service", purged=true, config_files=[b_config], restart_on=[b_data],
+        )
 
         # The model says otherwise, it is kept
         g_config = files::TextFile(host=host, path="/etc/g.env", content="", purged=true)
@@ -247,12 +261,16 @@ def test_model(
     assert unit_files <= user_reload.requires
 
     a = get_unit(project, "system/a.service")
+    a_data = rid("files::Directory", "/var/lib/a")
     assert a.requires == {
         system_reload.id,
         unit_file("a.service"),
         rid("files::TextFile", "/etc/a.env"),
+        a_data,
     }
     assert a.config_files == ["/etc/a.env"]
+    assert a.restart_on == [a_data.resource_str()]
+    assert a.restart_requests == []
     assert (a.enabled, a.active) == (None, True)
     u = get_unit(project, "user/me/u.service")
     assert u.requires == {user_reload.id, user_unit_file("u.service")}
@@ -260,6 +278,7 @@ def test_model(
     b = get_unit(project, "system/b.service")
     assert b.requires == set()
     assert (b.enabled, b.active) == (False, False)
+    assert b.restart_on == []
     for removed in [unit_file("b.service"), rid("files::TextFile", "/etc/b.env")]:
         assert b.id in project.resources[removed].requires
 
@@ -446,3 +465,71 @@ def test_deploy_static(project: pytest_inmanta.plugin.Project, unit_name: str) -
     project.deploy_resource(UNIT, change=const.Change.purged)
     assert show(unit_name, "ActiveState") == "inactive"
     project.deploy_resource(UNIT, change=const.Change.nochange)
+
+
+@pytest.mark.parametrize("restart_on_change", [False, True])
+def test_restart_on(
+    project: pytest_inmanta.plugin.Project,
+    unit_name: str,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    restart_on_change: bool,
+) -> None:
+    """
+    A running unit is restarted when one of its restart_on resources changed
+    since its last successful deployment, also when its files are up to date.
+    Other dependencies don't restart it, a stopped unit is started, and a
+    dry-run doesn't ask the server.
+    """
+    config_file = tmp_path / "config"
+    project.compile(
+        unit_model(
+            unit_name,
+            config_file=config_file,
+            restart_on_config=True,
+            restart_on_change=restart_on_change,
+        )
+    )
+    config = project.get_resource("files::TextFile", path=str(config_file))
+    assert config is not None
+    unit = get_unit(project, f"user/{getpass.getuser()}/{unit_name}")
+    assert unit.restart_on == [config.id.resource_str()]
+    assert unit.restart_requests == []
+    assert config.id in unit.requires
+
+    project.deploy_resource("files::TextFile", change=const.Change.created)
+    deploy_unit_file(project)
+
+    # The server only knows the events of a deploying resource
+    changed: set[str] = {config.id.resource_str()}
+    asked: list[str] = []
+
+    def changed_dependencies(
+        self: SystemdUnitHandler, resource: SystemdUnitResource
+    ) -> set[str]:
+        asked.append(resource.name)
+        return changed
+
+    # The project reloads the plugins on compile, patch the class it uses
+    handler = type(project.get_handler(unit, run_as_root=False))
+    monkeypatch.setattr(handler, "changed_dependencies", changed_dependencies)
+
+    # The unit is started, it reads its config then
+    project.deploy_resource(UNIT, change=const.Change.updated)
+    assert asked == []
+    pid = show(unit_name, "MainPID")
+
+    # The config changed, the unit is restarted
+    assert project.dryrun_resource(UNIT) == {}
+    assert asked == []
+    project.deploy_resource(UNIT, change=const.Change.updated)
+    assert project.ctx is not None
+    assert set(project.ctx.changes) == {"restart_requests"}
+    assert asked == [unit_name]
+    assert show(unit_name, "MainPID") != pid
+
+    # Other dependencies don't restart it
+    pid = show(unit_name, "MainPID")
+    changed = {f"files::TextFile[localhost,path={tmp_path / 'other'}]"}
+    project.deploy_resource(UNIT, change=const.Change.nochange)
+    assert show(unit_name, "MainPID") == pid
