@@ -27,10 +27,12 @@ from collections.abc import Sequence
 import inmanta_plugins.mitogen.abc
 
 import inmanta.agent.handler
+import inmanta.const
 import inmanta.execute.proxy
 import inmanta.export
 import inmanta.resources
 from inmanta.export import ModelDict, ResourceDict, dependency_manager
+from inmanta.types import ResourceIdStr
 
 LOGGER = logging.getLogger(__name__)
 
@@ -308,6 +310,7 @@ class SystemdUnitResource(SystemctlResource):
         "active",
         "config_files",
         "up_to_date",
+        "restart_on",
     )
     unit: str
     name: str
@@ -315,6 +318,7 @@ class SystemdUnitResource(SystemctlResource):
     active: bool | None
     config_files: list[str]
     up_to_date: bool | None
+    restart_on: list[str]
 
     @classmethod
     def get_unit(
@@ -356,6 +360,22 @@ class SystemdUnitResource(SystemctlResource):
     ) -> list[str]:
         return sorted(f.path for f in entity.config_files)
 
+    @classmethod
+    def get_restart_on(
+        cls,
+        _: inmanta.export.Exporter,
+        entity: inmanta.execute.proxy.DynamicProxy,
+    ) -> list[str]:
+        if entity.purged:
+            return []
+        ids = []
+        for r in entity.restart_on:
+            rid = inmanta.resources.to_id(r)
+            if rid is None:
+                raise ValueError(f"{r} is not a resource, it can't restart a unit")
+            ids.append(inmanta.resources.Id.parse_id(ResourceIdStr(rid)).resource_str())
+        return sorted(ids)
+
 
 @inmanta.agent.handler.provider("files::SystemdUnit", "")
 class SystemdUnitHandler(SystemctlHandler[SystemdUnitResource]):
@@ -367,6 +387,10 @@ class SystemdUnitHandler(SystemctlHandler[SystemdUnitResource]):
     A running unit is up to date when it started after any of its files was
     last modified: its unit file (or the file it is generated from, e.g. a
     quadlet file), its drop-ins and its config files.
+
+    Once deployed, a running unit is restarted when one of its restart_on
+    resources changed since its last successful deployment, unless the
+    deployment just started or restarted it.
     """
 
     def read_resource(
@@ -475,6 +499,65 @@ class SystemdUnitHandler(SystemctlHandler[SystemdUnitResource]):
     ) -> None:
         self.run_systemctl(resource, "disable", "--now", "--", resource.name)
         ctx.set_purged()
+
+    def can_reload(self) -> bool:
+        return True
+
+    def changed_dependencies(self, resource: SystemdUnitResource) -> set[str]:
+        """
+        The dependencies of the resource which changed since its last
+        successful deployment, it must be deploying.
+        """
+        result = self.run_sync(
+            lambda: self.get_client().get_resource_events(
+                tid=self._agent.environment,
+                rvid=resource.id.resource_version_str(),
+                exclude_change=inmanta.const.Change.nochange,
+            )
+        )
+        if result.code != 200 or result.result is None:
+            raise RuntimeError(f"Failed to get the events of {resource.id}: {result}")
+        return {rid for rid, actions in result.result["data"].items() if actions}
+
+    def do_reload(
+        self,
+        ctx: inmanta.agent.handler.HandlerContext,
+        resource: SystemdUnitResource,
+    ) -> None:
+        if (
+            not resource.restart_on
+            or ctx.resource_state != inmanta.const.HandlerResourceState.deployed
+            # The unit just (re)started, it read everything already
+            or {"active", "up_to_date", "purged"} & ctx.changes.keys()
+        ):
+            return
+
+        self.pre(ctx, resource)
+        try:
+            changed = sorted(
+                self.changed_dependencies(resource) & set(resource.restart_on)
+            )
+            if not changed:
+                return
+            ctx.info(
+                "Restarting %(unit)s, if it is running: %(changed)s changed",
+                unit=resource.name,
+                changed=", ".join(changed),
+            )
+            self.run_systemctl(
+                resource, "try-restart", "--", resource.name, unit=resource.name
+            )
+            if ctx.change is inmanta.const.Change.nochange:
+                ctx.set_updated()
+        except Exception as e:
+            ctx.set_resource_state(inmanta.const.HandlerResourceState.failed)
+            ctx.exception(
+                "Failed to restart %(unit)s (exception: %(exception)s)",
+                unit=resource.name,
+                exception=f"{e.__class__.__name__}('{e}')",
+            )
+        finally:
+            self.post(ctx, resource)
 
 
 @dependency_manager
