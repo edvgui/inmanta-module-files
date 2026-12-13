@@ -27,11 +27,11 @@ import uuid
 import pytest
 import pytest_inmanta.plugin
 
-import inmanta.agent.handler
 from inmanta import const
 from inmanta.resources import Id
 from inmanta_plugins.files.systemd import (
     SystemdDaemonReloadResource,
+    SystemdUnitHandler,
     SystemdUnitResource,
 )
 
@@ -270,6 +270,7 @@ def test_model(
     }
     assert a.config_files == ["/etc/a.env"]
     assert a.restart_on == [a_data.resource_str()]
+    assert a.restart_requests == []
     assert (a.enabled, a.active) == (None, True)
     u = get_unit(project, "user/me/u.service")
     assert u.requires == {user_reload.id, user_unit_file("u.service")}
@@ -473,9 +474,10 @@ def test_restart_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    Once deployed, a running unit is restarted when one of its restart_on
-    resources changed since its last successful deployment, unless the
-    deployment just started it.
+    A running unit is restarted when one of its restart_on resources changed
+    since its last successful deployment, once, also when it is restarted for
+    its files.  Other dependencies don't restart it, a stopped unit is
+    started, and a dry-run doesn't ask the server.
     """
     config_file = tmp_path / "config"
     project.compile(
@@ -485,48 +487,42 @@ def test_restart_on(
     assert config is not None
     unit = get_unit(project, f"user/{getpass.getuser()}/{unit_name}")
     assert unit.restart_on == [config.id.resource_str()]
+    assert unit.restart_requests == []
     assert config.id in unit.requires
 
     project.deploy_resource("files::TextFile", change=const.Change.created)
     deploy_unit_file(project)
 
-    changed: set[str] = set()
+    # The server only knows the events of a deploying resource
+    changed: set[str] = {config.id.resource_str()}
+    asked: list[str] = []
 
-    def reload() -> const.Change:
-        """
-        Deploy the unit like the agent does, with changed dependencies
-        """
-        handler = project.get_handler(unit, run_as_root=False)
-        monkeypatch.setattr(
-            handler, "changed_dependencies", lambda resource: changed, raising=True
-        )
-        ctx = inmanta.agent.handler.HandlerContext(unit)
-        handler.execute(ctx, unit)
-        handler.do_reload(ctx, unit)
-        assert ctx.status == const.ResourceState.deployed, ctx.logs
-        return ctx.change
+    def changed_dependencies(
+        self: SystemdUnitHandler, resource: SystemdUnitResource
+    ) -> set[str]:
+        asked.append(resource.name)
+        return changed
 
-    # The deployment starts the unit, it already read its config
-    changed.add(config.id.resource_str())
-    assert reload() is const.Change.updated
+    # The project reloads the plugins on compile, patch the class it uses
+    handler = type(project.get_handler(unit, run_as_root=False))
+    monkeypatch.setattr(handler, "changed_dependencies", changed_dependencies)
+
+    # The unit is started, it reads its config then
+    project.deploy_resource(UNIT, change=const.Change.updated)
+    assert asked == []
     pid = show(unit_name, "MainPID")
-    assert pid != "0"
-    assert reload() is const.Change.updated
+
+    # The config changed, the unit is restarted
+    assert project.dryrun_resource(UNIT) == {}
+    assert asked == []
+    project.deploy_resource(UNIT, change=const.Change.updated)
+    assert project.ctx is not None
+    assert set(project.ctx.changes) == {"restart_requests"}
+    assert asked == [unit_name]
     assert show(unit_name, "MainPID") != pid
 
     # Other dependencies don't restart it
     pid = show(unit_name, "MainPID")
-    changed.clear()
-    changed.add(f"files::TextFile[localhost,path={tmp_path / 'other'}]")
-    assert reload() is const.Change.nochange
+    changed = {f"files::TextFile[localhost,path={tmp_path / 'other'}]"}
+    project.deploy_resource(UNIT, change=const.Change.nochange)
     assert show(unit_name, "MainPID") == pid
-
-    # A stopped unit stays stopped
-    changed.add(config.id.resource_str())
-    systemctl("stop", "--", unit_name)
-    ctx = inmanta.agent.handler.HandlerContext(unit)
-    handler = project.get_handler(unit, run_as_root=False)
-    monkeypatch.setattr(handler, "changed_dependencies", lambda resource: changed)
-    ctx.set_resource_state(const.HandlerResourceState.deployed)
-    handler.do_reload(ctx, unit)
-    assert show(unit_name, "ActiveState") == "inactive"

@@ -2,7 +2,7 @@
 
 ## v2.14.0 - ?
 
-- Add `files::SystemdUnit.restart_on`: resources whose changes restart the running unit (`systemctl try-restart`) once it is deployed.
+- Add `files::SystemdUnit.restart_on`: resources whose changes restart the running unit when it is deployed.
 
 ## v2.13.0 - 2026-11-12
 

@@ -322,12 +322,12 @@ unit is deployed (e.g. stopped), so that it can still stop correctly.
 SystemdUnit.restart_on [0:] -- std::Resource
 """
 Resources whose changes restart the unit, if it is running: when any of them
-changed since the unit was last deployed successfully, the unit is restarted
-(systemctl try-restart) once it is deployed, unless the deployment started or
-restarted it already.  Unlike restart_on_change, it reacts to what was
-deployed, not to the modification time of files, e.g. a file the unit itself
-writes to, or a resource managing a folder's content.  They are required by
-the unit.  Ignored when the unit is purged.
+changed since the unit was last deployed successfully, the deployment of the
+unit restarts it, once, also when it restarts it for restart_on_change.  Unlike
+restart_on_change, it reacts to what was deployed, not to the modification time
+of files, e.g. a file the unit itself writes to, or a resource managing a
+folder's content.  They are required by the unit.  Ignored when the unit is
+purged.
 """
 
 index SystemdUnit(host, user, name)
