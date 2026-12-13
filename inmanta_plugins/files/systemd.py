@@ -502,8 +502,9 @@ class SystemdUnitHandler(SystemctlHandler[SystemdUnitResource]):
             else:
                 self.run_systemctl(resource, "stop", "--", resource.name)
         elif "up_to_date" in changes or "restart_requests" in changes:
+            # It was running when it was read, don't start it if it stopped since
             self.run_systemctl(
-                resource, "restart", "--", resource.name, unit=resource.name
+                resource, "try-restart", "--", resource.name, unit=resource.name
             )
         if "enabled" in changes and not resource.enabled:
             self.run_systemctl(resource, "disable", "--", resource.name)

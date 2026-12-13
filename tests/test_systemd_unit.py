@@ -467,21 +467,28 @@ def test_deploy_static(project: pytest_inmanta.plugin.Project, unit_name: str) -
     project.deploy_resource(UNIT, change=const.Change.nochange)
 
 
+@pytest.mark.parametrize("restart_on_change", [False, True])
 def test_restart_on(
     project: pytest_inmanta.plugin.Project,
     unit_name: str,
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
+    restart_on_change: bool,
 ) -> None:
     """
     A running unit is restarted when one of its restart_on resources changed
-    since its last successful deployment, once, also when it is restarted for
-    its files.  Other dependencies don't restart it, a stopped unit is
-    started, and a dry-run doesn't ask the server.
+    since its last successful deployment, also when its files are up to date.
+    Other dependencies don't restart it, a stopped unit is started, and a
+    dry-run doesn't ask the server.
     """
     config_file = tmp_path / "config"
     project.compile(
-        unit_model(unit_name, config_file=config_file, restart_on_config=True)
+        unit_model(
+            unit_name,
+            config_file=config_file,
+            restart_on_config=True,
+            restart_on_change=restart_on_change,
+        )
     )
     config = project.get_resource("files::TextFile", path=str(config_file))
     assert config is not None
