@@ -19,7 +19,8 @@ Contact: edvgui@gmail.com
 import inmanta.agent.handler
 import inmanta.resources
 import inmanta_plugins.files.base
-from inmanta.references import Reference, get_value
+from inmanta.references import Reference
+from inmanta_plugins.files.base import get_value
 
 
 @inmanta.resources.resource(
@@ -42,6 +43,17 @@ class TextFileHandler(inmanta_plugins.files.base.BaseFileHandler[TextFileResourc
         # Load the content of the existing file
         resource.content = self.proxy.read_binary(resource.path).decode()
         ctx.debug("Reading existing file", raw_content=resource.content)
+
+    def calculate_diff(
+        self,
+        ctx: inmanta.agent.handler.HandlerContext,
+        current: TextFileResource,
+        desired: TextFileResource,
+    ) -> dict[str, dict[str, object]]:
+        if not desired.purged:
+            # Resolve the content, so the diff can compare it to the current one
+            get_value(desired.content, ctx)
+        return super().calculate_diff(ctx, current, desired)
 
     def create_resource(
         self, ctx: inmanta.agent.handler.HandlerContext, resource: TextFileResource

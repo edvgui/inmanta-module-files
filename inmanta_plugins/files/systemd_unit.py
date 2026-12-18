@@ -23,8 +23,9 @@ import inmanta.agent.handler
 import inmanta.resources
 import inmanta_plugins.files.base
 from inmanta.plugins import PluginException, plugin
-from inmanta.references import Reference, reference
-from inmanta_plugins.files import concat
+from inmanta.references import Reference
+from inmanta_plugins.files import concat, lazy_arguments_reference
+from inmanta_plugins.files.base import get_value
 
 DIRECTIVE_NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
 ENVIRONMENT_VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -168,7 +169,7 @@ def _quote(s: str) -> str:
     return '"' + s + '"'
 
 
-@reference("files::SystemdQuoteReference")
+@lazy_arguments_reference("files::SystemdQuoteReference")
 class SystemdQuoteReference(Reference[str]):
     """
     Reference to a value quoted for a systemd unit file, cf. quote.
@@ -212,7 +213,7 @@ def quote(s: str | Reference[str]) -> str | Reference[str]:
 )
 class SystemdUnitFileResource(inmanta_plugins.files.base.BaseFileResource):
     fields = ("content",)
-    content: str
+    content: str | Reference[str]
 
 
 @inmanta.agent.handler.provider("files::SystemdUnitFile", "")
@@ -230,12 +231,23 @@ class SystemdUnitFileHandler(
         resource.content = self.proxy.read_binary(resource.path).decode()
         ctx.debug("Reading existing file", content=resource.content)
 
+    def calculate_diff(
+        self,
+        ctx: inmanta.agent.handler.HandlerContext,
+        current: SystemdUnitFileResource,
+        desired: SystemdUnitFileResource,
+    ) -> dict[str, dict[str, object]]:
+        if not desired.purged:
+            # Resolve the content, so the diff can compare it to the current one
+            get_value(desired.content, ctx)
+        return super().calculate_diff(ctx, current, desired)
+
     def create_resource(
         self,
         ctx: inmanta.agent.handler.HandlerContext,
         resource: SystemdUnitFileResource,
     ) -> None:
-        self.proxy.put(resource.path, resource.content.encode())
+        self.proxy.put(resource.path, get_value(resource.content, ctx).encode())
         super().create_resource(ctx, resource)
 
     def update_resource(
@@ -245,6 +257,6 @@ class SystemdUnitFileHandler(
         resource: SystemdUnitFileResource,
     ) -> None:
         if "content" in changes:
-            self.proxy.put(resource.path, resource.content.encode())
+            self.proxy.put(resource.path, get_value(resource.content, ctx).encode())
 
         super().update_resource(ctx, changes, resource)

@@ -2,6 +2,7 @@
 
 ## v2.14.1 - ?
 
+- With inmanta-core>=21, only resolve the references in the content of `files::TextFile`, `files::SystemdUnitFile` and `files::JsonFile` when it is needed, never when the file is purged.
 
 ## v2.14.0 - 2026-12-13
 
