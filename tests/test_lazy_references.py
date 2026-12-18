@@ -16,6 +16,7 @@ limitations under the License.
 Contact: edvgui@gmail.com
 """
 
+import json
 import pathlib
 
 import pytest
@@ -106,3 +107,57 @@ def test_lazy_content(
     project.deploy_resource(entity)
     assert not file.exists()
     assert not project.dryrun_resource(entity)
+
+
+@pytest.mark.skipif(
+    not hasattr(inmanta.references, "get_value"),
+    reason="Lazy references require inmanta-core>=21",
+)
+def test_lazy_removed_json_value(
+    project: pytest_inmanta.plugin.Project,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The value of a removed json path is never used, its references are never
+    resolved.
+    """
+    file = tmp_path / "file.json"
+    monkeypatch.delenv("LAZY_CONTENT", raising=False)
+    project.compile(
+        f"""
+            import mitogen
+            import files
+            import files::json
+            import std
+
+            host = std::Host(
+                name="localhost",
+                os=std::linux,
+                via=mitogen::Local(),
+            )
+
+            files::JsonFile(
+                host=host,
+                path={repr(str(file))},
+                values=[
+                    files::json::Object(
+                        path="a",
+                        operation=files::replace,
+                        value={{"b": "test"}},
+                    ),
+                    files::json::Object(
+                        path="c",
+                        operation=files::remove,
+                        value={{"d": {CONTENT}}},
+                    ),
+                ],
+            )
+        """,
+        no_dedent=False,
+    )
+
+    assert project.dryrun_resource("files::JsonFile")
+    project.deploy_resource("files::JsonFile")
+    assert json.loads(file.read_text()) == {"a": {"b": "test"}}
+    assert not project.dryrun_resource("files::JsonFile")

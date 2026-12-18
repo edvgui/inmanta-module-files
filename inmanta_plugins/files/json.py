@@ -937,11 +937,17 @@ class JsonFileHandler(inmanta_plugins.files.base.BaseFileHandler[JsonFileResourc
         if not desired.purged:
             desired_content = copy.deepcopy(current_content)
             for value in desired.values:
+                operation = Operation(value["operation"])
                 update(
                     desired_content,
                     dict_path.to_path(str(value["path"])),
-                    Operation(value["operation"]),
-                    get_value(value["value"], ctx),
+                    operation,
+                    # A removed value is never used, don't resolve its references
+                    (
+                        None
+                        if operation == Operation.REMOVE
+                        else get_value(value["value"], ctx)
+                    ),
                 )
 
             if current_content != desired_content:
@@ -970,11 +976,17 @@ class JsonFileHandler(inmanta_plugins.files.base.BaseFileHandler[JsonFileResourc
         # Build a config based on all the elements we want to manage
         content = {}
         for value in resource.values:
+            operation = Operation(value["operation"])
             update(
                 content,
                 dict_path.to_path(str(value["path"])),
-                Operation(value["operation"]),
-                get_value(value["value"], ctx),
+                operation,
+                # A removed value is never used, don't resolve its references
+                (
+                    None
+                    if operation == Operation.REMOVE
+                    else get_value(value["value"], ctx)
+                ),
             )
 
         indent = resource.indent if resource.indent != 0 else None
