@@ -52,7 +52,7 @@ class TextFileHandler(inmanta_plugins.files.base.BaseFileHandler[TextFileResourc
     ) -> dict[str, dict[str, object]]:
         if not desired.purged:
             # Resolve the content, so the diff can compare it to the current one
-            get_value(desired.content, ctx)
+            desired.content = get_value(desired.content, ctx)
         return super().calculate_diff(ctx, current, desired)
 
     def create_resource(
