@@ -36,7 +36,9 @@ from inmanta.ast import OptionalValueException
 from inmanta.ast.attribute import RelationAttribute
 from inmanta.ast.entity import Entity
 from inmanta.execute.proxy import SequenceProxy
+from inmanta.references import Reference
 from inmanta.util import dict_path
+from inmanta_plugins.files.base import get_value
 
 type Resource = typing.Annotated[
     inmanta.execute.proxy.DynamicProxy,
@@ -694,7 +696,9 @@ class JsonFileResource(inmanta_plugins.files.base.BaseFileResource):
         "named_list",
         "sort_keys",
     )
-    values: list[dict]
+    # The values may hold references, at any depth: mentioning Reference makes the
+    # field lazy, the handler only resolves them when it needs the content
+    values: list[dict[str, object | Reference[str | float | int | bool | None]]]
     discovered_values: list[dict]
     format: typing.Literal["json", "yaml"]
     indent: int
@@ -930,20 +934,27 @@ class JsonFileHandler(inmanta_plugins.files.base.BaseFileHandler[JsonFileResourc
         # operation: We apply our desired state to the current state, and check if we can then
         # see any difference.
         current_content = ctx.get("current_content")
-        desired_content = copy.deepcopy(current_content)
-        for value in desired.values:
-            update(
-                desired_content,
-                dict_path.to_path(value["path"]),
-                Operation(value["operation"]),
-                value["value"],
-            )
+        if not desired.purged:
+            desired_content = copy.deepcopy(current_content)
+            for value in desired.values:
+                operation = Operation(value["operation"])
+                update(
+                    desired_content,
+                    dict_path.to_path(str(value["path"])),
+                    operation,
+                    # A removed value is never used, don't resolve its references
+                    (
+                        None
+                        if operation == Operation.REMOVE
+                        else get_value(value["value"], ctx)
+                    ),
+                )
 
-        if current_content != desired_content:
-            changes["content"] = {
-                "current": current_content,
-                "desired": desired_content,
-            }
+            if current_content != desired_content:
+                changes["content"] = {
+                    "current": current_content,
+                    "desired": desired_content,
+                }
 
         # Set the facts now if it is a dryrun or if there is
         # no changes
@@ -965,11 +976,17 @@ class JsonFileHandler(inmanta_plugins.files.base.BaseFileHandler[JsonFileResourc
         # Build a config based on all the elements we want to manage
         content = {}
         for value in resource.values:
+            operation = Operation(value["operation"])
             update(
                 content,
-                dict_path.to_path(value["path"]),
-                Operation(value["operation"]),
-                value["value"],
+                dict_path.to_path(str(value["path"])),
+                operation,
+                # A removed value is never used, don't resolve its references
+                (
+                    None
+                    if operation == Operation.REMOVE
+                    else get_value(value["value"], ctx)
+                ),
             )
 
         indent = resource.indent if resource.indent != 0 else None

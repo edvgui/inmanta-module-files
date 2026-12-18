@@ -19,6 +19,8 @@ Contact: edvgui@gmail.com
 import inmanta.agent.handler
 import inmanta.resources
 import inmanta_plugins.files.base
+from inmanta.references import Reference
+from inmanta_plugins.files.base import get_value
 
 
 @inmanta.resources.resource(
@@ -28,7 +30,7 @@ import inmanta_plugins.files.base
 )
 class TextFileResource(inmanta_plugins.files.base.BaseFileResource):
     fields = ("content",)
-    content: str
+    content: str | Reference[str]
 
 
 @inmanta.agent.handler.provider("files::TextFile", "")
@@ -42,10 +44,21 @@ class TextFileHandler(inmanta_plugins.files.base.BaseFileHandler[TextFileResourc
         resource.content = self.proxy.read_binary(resource.path).decode()
         ctx.debug("Reading existing file", raw_content=resource.content)
 
+    def calculate_diff(
+        self,
+        ctx: inmanta.agent.handler.HandlerContext,
+        current: TextFileResource,
+        desired: TextFileResource,
+    ) -> dict[str, dict[str, object]]:
+        if not desired.purged:
+            # Resolve the content, so the diff can compare it to the current one
+            desired.content = get_value(desired.content, ctx)
+        return super().calculate_diff(ctx, current, desired)
+
     def create_resource(
         self, ctx: inmanta.agent.handler.HandlerContext, resource: TextFileResource
     ) -> None:
-        self.proxy.put(resource.path, resource.content.encode())
+        self.proxy.put(resource.path, get_value(resource.content, ctx).encode())
         super().create_resource(ctx, resource)
 
     def update_resource(
@@ -55,6 +68,6 @@ class TextFileHandler(inmanta_plugins.files.base.BaseFileHandler[TextFileResourc
         resource: TextFileResource,
     ) -> None:
         if "content" in changes:
-            self.proxy.put(resource.path, resource.content.encode())
+            self.proxy.put(resource.path, get_value(resource.content, ctx).encode())
 
         super().update_resource(ctx, changes, resource)

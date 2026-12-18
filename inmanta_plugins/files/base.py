@@ -26,6 +26,14 @@ import inmanta.agent.handler
 import inmanta.resources
 from inmanta.export import ModelDict, ResourceDict, dependency_manager
 
+try:
+    from inmanta.references import get_value
+except ImportError:
+    # inmanta-core < 21 has no lazy references: the agent resolves all of them
+    # before calling the handler, the value is never a reference.
+    def get_value(value, logger, *, cache=True):  # type: ignore[no-redef,no-untyped-def]
+        return value
+
 
 class BaseFileResource(
     inmanta_plugins.mitogen.abc.ResourceABC, inmanta.resources.ManagedResource

@@ -60,6 +60,19 @@ REFERENCE_CLASSES: list[type[Reference]] = list()
 LOGGER = logging.getLogger(__name__)
 
 
+def lazy_arguments_reference(name: str) -> reference:
+    """
+    Register a reference which resolves its own arguments (with resolve_other),
+    so that the references in its arguments are only resolved when the
+    reference itself is.  Older versions of inmanta-core don't support this,
+    and always resolve the arguments before calling the constructor.
+    """
+    try:
+        return reference(name, lazy_arguments=True)  # type: ignore[call-arg,unused-ignore]
+    except TypeError:
+        return reference(name)
+
+
 # --- One-pass dependency discovery -------------------------------------------
 #
 # Rendering a template reads many model values.  When the first one that is not
@@ -333,7 +346,7 @@ def create_text_file_content_reference(
     return TextFileContentReference(resolve_path(file_path), None)
 
 
-@reference("files::JinjaReference")
+@lazy_arguments_reference("files::JinjaReference")
 class JinjaReference(Reference[str]):
     """
     Reference to resolve a basic jinja template on the handler side.  The template
