@@ -2,6 +2,7 @@
 
 ## v2.14.2 - ?
 
+- Don't block the reload of the service manager on `files::SystemdUnitFile` resources in report only.
 
 ## v2.14.1 - 2026-12-18
 
