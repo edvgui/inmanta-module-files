@@ -548,7 +548,8 @@ def systemd_dependencies(model: ModelDict, resources: ResourceDict) -> None:
       its host are reloaded, which also look for changes in the folders of
       the files they require: the file doesn't tell which manager loads it,
       and it may not be in a unit path (e.g. a quadlet file, turned into a
-      unit by a generator);
+      unit by a generator).  A file in report only is never written, so the
+      reload doesn't wait for it: it would block the other units of the host;
     - every unit is deployed once its service manager is reloaded, and once
       its unit file and config files are written: a purged unit may not exist
       yet;
@@ -598,7 +599,9 @@ def systemd_dependencies(model: ModelDict, resources: ResourceDict) -> None:
             then.requires.add(first.id)
 
     for (host, _), daemon_reload in reloads.items():
-        daemon_reload.requires.update(f.id for f in unit_files[host])
+        daemon_reload.requires.update(
+            f.id for f in unit_files[host] if not getattr(f, "report_only", False)
+        )
 
     for unit in units:
         host = unit.id.agent_name

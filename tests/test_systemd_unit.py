@@ -28,7 +28,7 @@ import pytest
 import pytest_inmanta.plugin
 
 from inmanta import const
-from inmanta.resources import Id
+from inmanta.resources import Id, Resource
 from inmanta_plugins.files.systemd import (
     SystemdDaemonReloadResource,
     SystemdUnitHandler,
@@ -425,6 +425,49 @@ def test_reload_requires(
     project.deploy_resource("files::TextFile", change=const.Change.created)
     project.deploy_resource(RELOAD, change=const.Change.updated)
     project.deploy_resource(RELOAD, change=const.Change.nochange)
+
+
+def test_reload_report_only(project: pytest_inmanta.plugin.Project) -> None:
+    """
+    The reload doesn't wait for the unit files that are only reported: they are
+    never written, and that would block the other units of the host.
+    """
+    if "report_only" not in Resource.fields:
+        pytest.skip("This version of inmanta-core doesn't support report_only")
+
+    project.compile("""
+        import mitogen
+        import files
+
+        host = std::Host(
+            name="localhost", os=std::linux, via=mitogen::Local()
+        )
+
+        for name in ["a", "b"]:
+            report_only = name == "b"
+            files::SystemdUnitFile(
+                host=host,
+                path=f"/etc/systemd/system/{name}.service",
+                content="",
+                report_only=report_only,
+            )
+            files::SystemdUnit(
+                host=host, name=f"{name}.service", active=true, report_only=report_only
+            )
+        end
+        """)
+
+    reload = get_reload(project, "system")
+    assert {r.attribute_value for r in reload.requires} == {
+        "/etc/systemd/system/a.service"
+    }
+
+    for name in ("a", "b"):
+        unit = get_unit(project, f"system/{name}.service")
+        assert {r.attribute_value for r in unit.requires} == {
+            f"/etc/systemd/system/{name}.service",
+            reload.manager,
+        }
 
 
 def test_deploy_failure(project: pytest_inmanta.plugin.Project, unit_name: str) -> None:
